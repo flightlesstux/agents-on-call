@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=65", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agents-on-call"
+version = "0.1.0"
+description = "Multi-agent operational incident response on AWS Bedrock and Strands Agents SDK"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Ercan Ermis", email = "eposta@ercanermis.com" }]
+
+dependencies = [
+    "strands-agents",
+]
+
+[tool.ruff]
+line-length = 100
