@@ -58,6 +58,8 @@ data "aws_region" "current" {}
 module "spoke_roles" {
   source = "./modules/spoke-roles"
 
+  # providers = { aws = aws.spoke }  # real deploys pass a spoke-account provider alias; the default keeps this example single-account runnable
+
   spoke_account_id       = var.spoke_account_id
   ops_tooling_account_id = var.ops_tooling_account_id
 
