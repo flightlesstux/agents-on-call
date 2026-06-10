@@ -12,6 +12,7 @@ authors = [{ name = "Ercan Ermis", email = "eposta@ercanermis.com" }]
 
 dependencies = [
     "strands-agents",
+    "bedrock-agentcore",
 ]
 
 [tool.ruff]

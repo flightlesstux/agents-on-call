@@ -1,5 +1,29 @@
-# Agent Runtime: exported values (Lambda function ARNs, Bedrock agent IDs, CloudWatch log groups).
+# Agent Runtime: exported values consumed by later parts. The supervisor
+# agent (Part 5) invokes the triage agent by ARN; the Gateway wiring
+# (Part 4) references the runtime role when it adds Gateway-specific
+# permissions on top of what this module already grants.
 
-terraform {
-  required_version = ">= 1.9"
+output "triage_agent_runtime_arn" {
+  description = "ARN of the triage agent's AgentCore Runtime resource. The supervisor agent invokes this ARN via InvokeAgentRuntime once Part 5 wires up the multi-agent supervisor pattern."
+  value       = aws_bedrockagentcore_agent_runtime.triage.agent_runtime_arn
+}
+
+output "triage_agent_runtime_id" {
+  description = "AgentCore-assigned ID of the triage runtime, distinct from the ARN. Used in `agentcore logs` / `agentcore traces` CLI invocations during local debugging."
+  value       = aws_bedrockagentcore_agent_runtime.triage.agent_runtime_id
+}
+
+output "triage_agent_runtime_version" {
+  description = "Version number AgentCore assigned to the currently deployed artifact. Increments on every apply that changes agent_runtime_artifact, giving a paper trail independent of the S3 object version."
+  value       = aws_bedrockagentcore_agent_runtime.triage.agent_runtime_version
+}
+
+output "triage_runtime_role_arn" {
+  description = "ARN of the triage agent's execution role. Part 4 references this when scoping which roles AgentCore Gateway targets trust, so the Gateway wiring can be additive to this role instead of creating a parallel one."
+  value       = aws_iam_role.triage_runtime.arn
+}
+
+output "agent_artifacts_bucket" {
+  description = "Name of the S3 bucket holding code_configuration artifacts for this and future agents in the runtime module. Reused as-is when Part 5 adds runtime resources for the supervisor, runbook, and cost agents, one object key per agent under the same bucket."
+  value       = aws_s3_bucket.agent_artifacts.id
 }
