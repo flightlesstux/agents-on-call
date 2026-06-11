@@ -90,6 +90,11 @@ resource "aws_s3_object" "triage_agent_code" {
   key    = "triage/triage-agent.zip"
   source = data.archive_file.triage_agent_code.output_path
   etag   = data.archive_file.triage_agent_code.output_md5
+
+  # Without this, the object can be created before versioning finishes
+  # enabling on the bucket, and version_id below comes back null on first
+  # apply, which aws_bedrockagentcore_agent_runtime then rejects.
+  depends_on = [aws_s3_bucket_versioning.agent_artifacts]
 }
 
 # ---------------------------------------------------------------------------
@@ -104,6 +109,24 @@ data "aws_iam_policy_document" "triage_runtime_trust" {
     principals {
       type        = "Service"
       identifiers = ["bedrock-agentcore.amazonaws.com"]
+    }
+
+    # Confused-deputy protection: without these, any AgentCore Runtime in
+    # any account could ask this role to assume it. Scopes the trust to
+    # runtimes running in this account (SourceAccount) and specifically to
+    # bedrock-agentcore resources in this account and region (SourceArn),
+    # matching the pattern AWS documents for bedrock-agentcore.amazonaws.com
+    # execution role trust policies.
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:*"]
     }
   }
 }
@@ -170,7 +193,7 @@ data "aws_iam_policy_document" "triage_runtime_permissions" {
       "logs:PutLogEvents",
       "logs:DescribeLogStreams",
     ]
-    resources = ["arn:aws:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/*"]
+    resources = ["arn:aws:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/*"]
   }
 }
 

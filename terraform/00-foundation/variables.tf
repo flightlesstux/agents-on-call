@@ -18,7 +18,7 @@ variable "spoke_account_id" {
 }
 
 variable "ops_readonly_assumer_role_arns" {
-  description = "IAM role ARNs, in ops-tooling, allowed to assume ops-readonly in the spoke. One entry per read tool Lambda execution role: cloudwatch-read, logs-read, cost-read."
+  description = "IAM role ARNs, in ops-tooling, allowed to assume ops-readonly in the spoke: tool Lambda execution roles (cloudwatch-read, logs-read, cost-read) or a shared agent runtime role, depending on which topology this deployment uses."
   type        = list(string)
 
   validation {
