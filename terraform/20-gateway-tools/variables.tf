@@ -87,7 +87,7 @@ variable "cedar_policy_engine_mode" {
 }
 
 variable "code_source_dir" {
-  description = "Local path to the shared agents/tools directory this module zips its six Lambda handlers from (cloudwatch_read.py, logs_read.py, cost_read.py, ssm_execute.py, slack_post.py, approval_callback.py, executor.py, plus the shared _sts.py helper)."
+  description = "Local path to the shared agents/tools directory this module zips its seven Lambda handlers from (cloudwatch_read.py, logs_read.py, cost_read.py, ssm_execute.py, slack_post.py, approval_callback.py, executor.py, plus the shared _sts.py helper)."
   type        = string
   default     = "../../agents/tools"
 }

@@ -15,6 +15,15 @@ The output attached to SendTaskSuccess becomes the input to whatever state follo
 the wait state, RunApprovedAutomation in the state machine definition, which is how
 the original proposal (spoke_account_id, ssm_document_arn, ssm_parameters) reaches
 executor.py despite this Lambda holding no memory of it beyond the current request.
+
+Risk worth flagging here: this handler never checks the proposal carried in the
+link's query string against what Step Functions actually recorded when ssm-execute
+started the execution for that token. It trusts the caller-supplied JSON as-is and
+forwards it straight to send_task_success, so a tampered link could substitute a
+different ssm_document_arn or ssm_parameters than the ones a human actually saw in
+Slack. ops-mutate's own IAM allowlist (Part 2) bounds what that substitution can run,
+but nothing in this Lambda enforces that the document-and-parameters combination a
+human approved is the one executor.py ends up receiving.
 """
 
 import json

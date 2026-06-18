@@ -9,10 +9,14 @@ can mutate a spoke" an IAM fact instead of a code-review convention: even a bug 
 let some other Lambda try to assume ops-mutate would still fail at AssumeRole,
 because that other Lambda's role is not on the trust policy's principal list.
 
-By the time this function runs, a human has already approved the exact document and
-parameters below (approval_callback.py's SendTaskSuccess output is this function's
-event). This function does not re-derive or re-validate the diagnosis; its only job
-is to run precisely what was shown to the human, nothing broader.
+By the time this function runs, a human has clicked approve in Slack, but nothing in
+this wiring guarantees the document and parameters below are the exact ones that
+human saw: approval_callback.py forwards the proposal from the clicked link's query
+string without verifying it against what Step Functions recorded for that token (see
+approval_callback.py's docstring). This function does not re-derive or re-validate
+the diagnosis; its only job is to run precisely what the event says, bounded by
+ops-mutate's own IAM allowlist, not by proof that a human saw this specific
+combination.
 """
 
 import json
