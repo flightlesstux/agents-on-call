@@ -254,3 +254,297 @@ resource "aws_bedrockagentcore_agent_runtime" "triage" {
     Agent = "triage"
   })
 }
+
+# ---------------------------------------------------------------------------
+# Part 5: shared incident memory, and three more agent runtimes
+# ---------------------------------------------------------------------------
+# Everything below is additive to the triage runtime above, not a rewrite of
+# it: that resource block, its execution role, and its code artifact stay
+# exactly as Part 3 shipped them. The three new agents share close to
+# identical shape (same artifact type, same base permission set, same
+# network and protocol configuration), the same DRY pressure Part 4 hit at
+# Gateway's four tools, so these use a local map and for_each instead of
+# three more triage-shaped blocks pasted in turn. Triage is left as the
+# explicit one-off it already was rather than folded into the same pattern:
+# rewriting Part 3's already-shipped block to match would be a Part 5 diff
+# to Part 3's code for no behavior change, and this series adds, it does not
+# silently refactor, what an earlier part already shipped.
+
+# ---------------------------------------------------------------------------
+# AgentCore Memory: shared incident state across all four agents
+# ---------------------------------------------------------------------------
+# One memory resource for the whole platform, not one per agent: the point
+# of the supervisor pattern is that triage's findings, runbook's proposal,
+# and cost's sweep results are legible to each other and to the supervisor
+# synthesizing them, which only holds if every agent writes into the same
+# memoryId. actorId (see agents/tools/_memory.py) is what tells one agent's
+# events apart from another's inside that shared memory, not a separate
+# memory resource per agent.
+resource "aws_bedrockagentcore_memory" "incident" {
+  name                  = "${replace(var.platform_name, "-", "_")}_incident_memory"
+  description           = "Shared short-term event stream and long-term episodic memory for one incident's supervisor, triage, runbook, and cost agents."
+  event_expiry_duration = var.memory_event_expiry_days
+
+  # memory_execution_role_arn deliberately omitted: per the fact table, it
+  # is required only when a memory uses a CUSTOM strategy with a
+  # model-processing override block (SEMANTIC_OVERRIDE,
+  # USER_PREFERENCE_OVERRIDE, and so on). EPISODIC below is a built-in
+  # type, not CUSTOM, so AWS runs its own reflection step without this
+  # platform needing to grant or manage a role for it.
+  tags = merge(var.tags, { Component = "memory" })
+}
+
+# EPISODIC is one of four built-in strategy types (SEMANTIC, SUMMARIZATION,
+# USER_PREFERENCE, EPISODIC), at most one of each per memory. AWS runs a
+# reflection step over closed sessions that extracts structured episodes,
+# context, reasoning, actions, outcomes, into long-term storage under the
+# namespace below; agents/tools/_memory.py's retrieve_incident_context reads
+# those back for a NEW incident that resembles a past one. Terraform support
+# for this strategy type landed 2026-04-29, almost two months before this
+# part's own date; see the fact table's Part 5 entry.
+resource "aws_bedrockagentcore_memory_strategy" "episodic" {
+  name       = "incident-episodes"
+  memory_id  = aws_bedrockagentcore_memory.incident.id
+  type       = "EPISODIC"
+  namespaces = ["/incidents/{actorId}"]
+}
+
+# ---------------------------------------------------------------------------
+# Three new agent runtimes: supervisor, runbook, cost_optimizer
+# ---------------------------------------------------------------------------
+locals {
+  new_agents = {
+    supervisor = {
+      description              = "Supervisor agent: routes an incident to triage, runbook, and cost specialists over InvokeAgentRuntime, synthesizes their findings for a human. Calls no tool that touches a spoke or a knowledge base directly."
+      needs_gateway            = false
+      needs_kb                 = false
+      needs_invoke_specialists = true
+    }
+    runbook = {
+      description              = "Runbook agent: retrieves candidate SSM Automation steps from the runbook Knowledge Base, proposes execution via the Gateway's ssm-execute tool. Never executes directly."
+      needs_gateway            = true
+      needs_kb                 = true
+      needs_invoke_specialists = false
+    }
+    cost_optimizer = {
+      description              = "Cost agent: scheduled daily sweep over spoke Cost Explorer data via the Gateway's cost-read tool, proposes rightsizing via ssm-execute into the same approval gate as runbook."
+      needs_gateway            = true
+      needs_kb                 = false
+      needs_invoke_specialists = false
+    }
+  }
+
+  # agent.py plus whichever shared agents/tools/ helper modules that agent's
+  # code imports, zipped flat into one archive so `from _memory import ...`
+  # resolves the same way at runtime as it does in this repo's own
+  # directory layout. Every new agent needs _memory.py; only the two that
+  # connect to Gateway need _gateway_mcp.py too.
+  new_agent_files = {
+    supervisor     = ["_memory.py"]
+    runbook        = ["_memory.py", "_gateway_mcp.py"]
+    cost_optimizer = ["_memory.py", "_gateway_mcp.py"]
+  }
+}
+
+data "archive_file" "new_agent_code" {
+  for_each    = local.new_agents
+  type        = "zip"
+  output_path = "${path.module}/.build/${each.key}-agent.zip"
+
+  source {
+    content  = file("${path.module}/../../agents/${each.key}/agent.py")
+    filename = "agent.py"
+  }
+
+  dynamic "source" {
+    for_each = local.new_agent_files[each.key]
+    content {
+      content  = file("${path.module}/../../agents/tools/${source.value}")
+      filename = source.value
+    }
+  }
+}
+
+resource "aws_s3_object" "new_agent_code" {
+  for_each = local.new_agents
+
+  bucket = aws_s3_bucket.agent_artifacts.id
+  key    = "${each.key}/${each.key}-agent.zip"
+  source = data.archive_file.new_agent_code[each.key].output_path
+  etag   = data.archive_file.new_agent_code[each.key].output_md5
+
+  depends_on = [aws_s3_bucket_versioning.agent_artifacts]
+}
+
+# Same trust policy triage's own runtime role uses: identical content
+# regardless of which agent it names, since it trusts the AgentCore Runtime
+# service scoped to this account and region, not to any one agent.
+resource "aws_iam_role" "new_agent_runtime" {
+  for_each = local.new_agents
+
+  name               = "${var.platform_name}-${replace(each.key, "_", "-")}-agent-runtime"
+  assume_role_policy = data.aws_iam_policy_document.triage_runtime_trust.json
+
+  tags = var.tags
+}
+
+data "aws_iam_policy_document" "new_agent_permissions" {
+  for_each = local.new_agents
+
+  statement {
+    sid    = "InvokeInferenceProfile"
+    effect = "Allow"
+    actions = [
+      "bedrock:InvokeModel",
+      "bedrock:InvokeModelWithResponseStream",
+    ]
+    resources = [var.new_agent_inference_profile_arns[each.key]]
+  }
+
+  statement {
+    sid    = "InvokeUnderlyingFoundationModels"
+    effect = "Allow"
+    actions = [
+      "bedrock:InvokeModel",
+      "bedrock:InvokeModelWithResponseStream",
+    ]
+    resources = ["arn:aws:bedrock:*::foundation-model/*"]
+  }
+
+  statement {
+    sid       = "ReadOwnCodeArtifact"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.agent_artifacts.arn}/${each.key}/*"]
+  }
+
+  statement {
+    sid    = "WriteOwnLogs"
+    effect = "Allow"
+    actions = [
+      "logs:CreateLogGroup",
+      "logs:CreateLogStream",
+      "logs:PutLogEvents",
+      "logs:DescribeLogStreams",
+    ]
+    resources = ["arn:aws:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/*"]
+  }
+
+  # Every agent writes its own events and reads long-term episodes back,
+  # scoped to exactly the one memory resource this module owns, not a
+  # wildcard across whatever memories might exist in the account later.
+  statement {
+    sid    = "UseIncidentMemory"
+    effect = "Allow"
+    actions = [
+      "bedrock-agentcore:CreateEvent",
+      "bedrock-agentcore:RetrieveMemoryRecords",
+    ]
+    resources = [aws_bedrockagentcore_memory.incident.arn]
+  }
+
+  dynamic "statement" {
+    for_each = each.value.needs_gateway ? [1] : []
+    content {
+      sid       = "InvokeToolGateway"
+      effect    = "Allow"
+      actions   = ["bedrock-agentcore:InvokeGateway"]
+      resources = [var.tool_gateway_arn]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = each.value.needs_kb ? [1] : []
+    content {
+      sid       = "RetrieveRunbookKnowledgeBase"
+      effect    = "Allow"
+      actions   = ["bedrock-agent-runtime:Retrieve"]
+      resources = [var.runbook_kb_arn]
+    }
+  }
+
+  # Only the supervisor gets this statement, and it is the one place in
+  # this module that reaches forward to the other two agents' own runtime
+  # resources below. Terraform resolves the resulting dependency from the
+  # HCL references here, not from where each resource sits in the file:
+  # runbook and cost_optimizer's own roles and runtimes have no such
+  # back-reference to supervisor, so they apply first, and supervisor's
+  # role (and therefore its runtime) applies after theirs, automatically.
+  dynamic "statement" {
+    for_each = each.value.needs_invoke_specialists ? [1] : []
+    content {
+      sid    = "InvokeSpecialistRuntimes"
+      effect = "Allow"
+      actions = [
+        "bedrock-agentcore:InvokeAgentRuntime",
+      ]
+      resources = [
+        aws_bedrockagentcore_agent_runtime.triage.agent_runtime_arn,
+        aws_bedrockagentcore_agent_runtime.new_agent["runbook"].agent_runtime_arn,
+        aws_bedrockagentcore_agent_runtime.new_agent["cost_optimizer"].agent_runtime_arn,
+      ]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "new_agent_permissions" {
+  for_each = local.new_agents
+
+  name   = "${each.key}-agent-runtime-permissions"
+  role   = aws_iam_role.new_agent_runtime[each.key].id
+  policy = data.aws_iam_policy_document.new_agent_permissions[each.key].json
+}
+
+resource "aws_bedrockagentcore_agent_runtime" "new_agent" {
+  for_each = local.new_agents
+
+  agent_runtime_name = "${replace(var.platform_name, "-", "_")}_${each.key}"
+  description        = each.value.description
+  role_arn           = aws_iam_role.new_agent_runtime[each.key].arn
+
+  agent_runtime_artifact {
+    code_configuration {
+      entry_point = ["agent.py"]
+      runtime     = "PYTHON_3_12"
+
+      code {
+        s3 {
+          bucket     = aws_s3_bucket.agent_artifacts.id
+          prefix     = aws_s3_object.new_agent_code[each.key].key
+          version_id = aws_s3_object.new_agent_code[each.key].version_id
+        }
+      }
+    }
+  }
+
+  environment_variables = merge(
+    {
+      AWS_REGION                  = var.aws_region
+      AGENT_INFERENCE_PROFILE_ARN = var.new_agent_inference_profile_arns[each.key]
+      INCIDENT_MEMORY_ID          = aws_bedrockagentcore_memory.incident.id
+    },
+    each.value.needs_gateway ? { TOOL_GATEWAY_URL = var.tool_gateway_url } : {},
+    each.value.needs_kb ? { RUNBOOK_KNOWLEDGE_BASE_ID = var.runbook_kb_id } : {},
+    each.value.needs_invoke_specialists ? {
+      TRIAGE_AGENT_RUNTIME_ARN  = aws_bedrockagentcore_agent_runtime.triage.agent_runtime_arn
+      RUNBOOK_AGENT_RUNTIME_ARN = aws_bedrockagentcore_agent_runtime.new_agent["runbook"].agent_runtime_arn
+      COST_AGENT_RUNTIME_ARN    = aws_bedrockagentcore_agent_runtime.new_agent["cost_optimizer"].agent_runtime_arn
+    } : {}
+  )
+
+  # Same PUBLIC / HTTP choice triage made, for the same reason: none of the
+  # three new agents talks to anything inside a VPC either. The
+  # supervisor's only outbound calls are Bedrock and InvokeAgentRuntime;
+  # runbook and cost add Gateway and, for runbook, the Knowledge Base's
+  # Retrieve API, all public AWS service endpoints over IAM-authenticated
+  # HTTPS.
+  network_configuration {
+    network_mode = "PUBLIC"
+  }
+
+  protocol_configuration {
+    server_protocol = "HTTP"
+  }
+
+  tags = merge(var.tags, { Agent = each.key })
+}
