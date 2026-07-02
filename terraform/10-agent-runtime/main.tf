@@ -548,3 +548,110 @@ resource "aws_bedrockagentcore_agent_runtime" "new_agent" {
 
   tags = merge(var.tags, { Agent = each.key })
 }
+
+# ---------------------------------------------------------------------------
+# EventBridge Scheduler: the cost agent's daily trigger
+# ---------------------------------------------------------------------------
+# Universal target, not a Lambda shim: arn:aws:scheduler:::aws-sdk:{service}:
+# {apiAction} reaches bedrock-agentcore's InvokeAgentRuntime directly, no
+# intermediate compute needed. Confirmed against a live, deployed example
+# (github.com/deeheber/job-search-agent, cdk/lib/job-search-agent-stack.ts),
+# not assumed from EventBridge Scheduler's own "270+ services, 6000+
+# actions" universal-target claim alone: that example's Universal target
+# uses service = "bedrockagentcore", action = "invokeAgentRuntime", and
+# Input keys AgentRuntimeArn / Payload in that exact PascalCase, which the
+# target.input below mirrors. invokeAgentRuntime is not on EventBridge
+# Scheduler's blocked-action list (read-only prefixes, plus a specific
+# carve-out for Bedrock's own invokeModel); it is a mutating call from
+# Scheduler's point of view even though it happens to be read-mostly here.
+data "aws_iam_policy_document" "cost_scheduler_trust" {
+  statement {
+    sid     = "AssumeByEventBridgeScheduler"
+    effect  = "Allow"
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["scheduler.amazonaws.com"]
+    }
+
+    # Confused-deputy protection, same two-condition shape as the runtime
+    # trust policies above, except SourceArn here must name the schedule
+    # GROUP, not the schedule itself: AWS's guidance for
+    # scheduler.amazonaws.com trust policies is explicit that SourceArn
+    # should not be scoped to one schedule or a schedule-name prefix, only
+    # to the group ARN. No aws_scheduler_schedule_group resource exists in
+    # this module, so this names the account's implicit "default" group.
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceArn"
+      values   = ["arn:aws:scheduler:${var.aws_region}:${data.aws_caller_identity.current.account_id}:schedule-group/default"]
+    }
+  }
+}
+
+resource "aws_iam_role" "cost_scheduler" {
+  name               = "${var.platform_name}-cost-agent-scheduler"
+  assume_role_policy = data.aws_iam_policy_document.cost_scheduler_trust.json
+
+  tags = var.tags
+}
+
+# Scoped to the one runtime ARN this schedule ever invokes, the same
+# exact-ARN pattern (no trailing wildcard) InvokeSpecialistRuntimes above
+# uses for the identical action, not a wildcard across every runtime this
+# account might ever host.
+data "aws_iam_policy_document" "cost_scheduler_permissions" {
+  statement {
+    sid       = "InvokeCostAgentRuntime"
+    effect    = "Allow"
+    actions   = ["bedrock-agentcore:InvokeAgentRuntime"]
+    resources = [aws_bedrockagentcore_agent_runtime.new_agent["cost_optimizer"].agent_runtime_arn]
+  }
+}
+
+resource "aws_iam_role_policy" "cost_scheduler_permissions" {
+  name   = "cost-agent-scheduler-permissions"
+  role   = aws_iam_role.cost_scheduler.id
+  policy = data.aws_iam_policy_document.cost_scheduler_permissions.json
+}
+
+# cron(0 6 * * ? *): every day at 06:00 UTC. EventBridge cron fields are
+# minute hour day-of-month month day-of-week year; day-of-month and
+# day-of-week cannot both be "*", exactly one of the two must be "?".
+# aws_scheduler_schedule has no tags argument (checked against the
+# provider's own schema, not assumed from the tags = var.tags pattern
+# everywhere else in this file), so none is set here.
+resource "aws_scheduler_schedule" "cost_agent_daily" {
+  name                = "${var.platform_name}-cost-agent-daily"
+  description         = "Daily trigger for the cost agent's Cost Explorer sweep across configured spoke accounts."
+  schedule_expression = "cron(0 6 * * ? *)"
+
+  flexible_time_window {
+    mode = "OFF"
+  }
+
+  target {
+    arn      = "arn:aws:scheduler:::aws-sdk:bedrockagentcore:invokeAgentRuntime"
+    role_arn = aws_iam_role.cost_scheduler.arn
+
+    # Payload matches agent.py's own entrypoint contract: "prompt" plus a
+    # "session_id" minted fresh per run. <aws.scheduler.execution-id> is an
+    # EventBridge Scheduler context attribute, substituted per invocation
+    # attempt before delivery; a plain static string here could not satisfy
+    # "fresh per scheduled run" on its own.
+    input = jsonencode({
+      AgentRuntimeArn = aws_bedrockagentcore_agent_runtime.new_agent["cost_optimizer"].agent_runtime_arn
+      Payload = jsonencode({
+        prompt     = "Run today's scheduled daily cost sweep."
+        session_id = "cost-agent-daily-<aws.scheduler.execution-id>"
+      })
+    })
+  }
+}

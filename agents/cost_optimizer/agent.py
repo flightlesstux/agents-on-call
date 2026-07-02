@@ -1,8 +1,9 @@
 """Cost agent: a scheduled daily sweep, not an incident responder. EventBridge
-Scheduler (terraform/10-agent-runtime, see var.new_agents' cost_optimizer
-entry) invokes this agent once a day per spoke, not on an alarm; nothing in
-this file's own request handling distinguishes a scheduled invocation from
-any other, the schedule lives entirely in Terraform.
+Scheduler (terraform/10-agent-runtime, aws_scheduler_schedule.cost_agent_daily)
+invokes this agent once a day, sweeping its configured spoke accounts within
+that one run, not on an alarm; nothing in this file's own request handling
+distinguishes a scheduled invocation from any other, the schedule lives
+entirely in Terraform.
 
 Reads Cost Explorer usage through the same AgentCore Gateway connection
 Part 4 built (cost_read, plus cloudwatch_read and logs_read for corroborating
