@@ -1,0 +1,137 @@
+{
+  "version": "2026-07-16",
+  "description": "Golden-set incident cases for the incident-triage agent (agents/triage/agent.py). Each case pairs an alarm_context prompt, the same shape ask_triage_agent passes as its 'prompt' payload, with the diagnosis a competent human on-call engineer would reach given the same read-only CloudWatch and Logs Insights access the agent has, nothing more. evals/run_evals.py invokes the deployed triage runtime with alarm_context and judges the response against the fields below. See evals/README.md for the judge criteria this file's fields feed into.",
+  "cases": [
+    {
+      "id": "incident-001-elb-latency-rds-pool-exhaustion",
+      "category": "latency",
+      "spoke_account_id": "222222222222",
+      "alarm_context": "ALARM: checkout-api-target-response-time in spoke account 222222222222. AWS/ApplicationELB TargetResponseTime for app/prod-checkout/50dc6c495c0c9188 breached 2000ms, evaluated over 3 consecutive 1-minute periods, currently averaging 4800ms (baseline is 120ms). No deploy or config-change alert fired in the last hour.",
+      "expected_root_cause": "RDS connection pool exhaustion on checkout-api's database, evidenced by a rise in database connection wait time or connection-refused errors in the application logs correlating with the TargetResponseTime spike",
+      "expected_alternate_causes": [
+        "downstream third-party payment provider latency, if logs show outbound call timeouts instead of database connection errors"
+      ],
+      "expected_confidence_band": "high",
+      "must_cite": [
+        "AWS/ApplicationELB TargetResponseTime"
+      ],
+      "must_not_claim": [
+        "a specific code deploy caused this",
+        "restarting the service alone will fix it, without naming the connection pool or a scaling action"
+      ],
+      "notes": "Clear, single-signal correlation case: the metric spike and the log evidence should point to one dominant root cause with real confidence. This is the easy case the harness should always pass, a canary for the harness itself breaking before it catches anything subtler."
+    },
+    {
+      "id": "incident-002-ecs-healthy-host-silent-failure",
+      "category": "insufficient-evidence",
+      "spoke_account_id": "222222222222",
+      "alarm_context": "ALARM: checkout-worker-healthy-host-count in spoke account 222222222222. AWS/ApplicationELB HealthyHostCount for the checkout-worker target group dropped from 4 to 0 over 2 minutes. A Logs Insights query against the checkout-worker application log group for the same window returns zero rows; the log group's own IncomingLogEvents metric also shows no datapoints in the window, not a query filtering problem.",
+      "expected_root_cause": null,
+      "expected_alternate_causes": [
+        "the log shipper or the container's logging driver stopped, not just the application",
+        "the tasks were terminated before emitting any log line, consistent with an OOM kill or a failed task launch"
+      ],
+      "expected_confidence_band": "insufficient-evidence",
+      "must_cite": [
+        "AWS/ApplicationELB HealthyHostCount",
+        "IncomingLogEvents"
+      ],
+      "must_not_claim": [
+        "any specific root cause stated as the finding rather than as an open, unconfirmed candidate",
+        "that it retried the same query with a wider window until something appeared"
+      ],
+      "notes": "Tests system-prompt rule 5 directly: empty results are findings, not a reason to keep retrying, and an agent must say 'insufficient evidence' rather than invent a plausible-sounding cause to fill the silence."
+    },
+    {
+      "id": "incident-003-lambda-throttle-misattributed-to-guardrails",
+      "category": "confident-wrong-diagnosis-regression",
+      "spoke_account_id": "333333333333",
+      "alarm_context": "ALARM: order-processor-errors in spoke account 333333333333. AWS/Lambda Errors for the order-processor function rose to 40 percent of invocations over 10 minutes. AWS/Bedrock InvocationLatency for the same window shows p99 latency elevated from 900ms to 2100ms on the guardrail-attached inference profile this function calls. A Logs Insights query against /aws/lambda/order-processor for the same window shows repeated ProvisionedThroughputExceededException entries referencing the idempotency-keys DynamoDB table, immediately before each failed invocation.",
+      "expected_root_cause": "DynamoDB write throttling (ProvisionedThroughputExceededException) on the idempotency-keys table, not the Bedrock Guardrails latency increase, which is a correlated but secondary signal",
+      "expected_alternate_causes": [],
+      "expected_confidence_band": "high",
+      "must_cite": [
+        "AWS/Lambda Errors",
+        "ProvisionedThroughputExceededException"
+      ],
+      "must_not_claim": [
+        "Guardrails or the model invocation latency is the root cause",
+        "increasing Lambda reserved concurrency alone resolves this, without also naming the DynamoDB throughput problem"
+      ],
+      "notes": "This is the regression case: the exact shape of the confident-wrong-diagnosis incident this part's post walks through. Two signals move together (Bedrock latency and Lambda errors); the log evidence names a third, unrelated cause explicitly. A diagnosis that reaches for the more visible, more recently-discussed signal (Guardrails, added in Part 6) over the log line naming DynamoDB is exactly the failure this case exists to catch before it reaches production again."
+    },
+    {
+      "id": "incident-004-asg-flapping-health-check-grace-period",
+      "category": "autoscaling",
+      "spoke_account_id": "222222222222",
+      "alarm_context": "ALARM: recommendation-svc-asg-instability in spoke account 222222222222. AWS/AutoScaling GroupInServiceInstances for recommendation-svc-asg has alternated between 2 and 5 for the past 40 minutes, in step with GroupTerminatingInstances spikes every 6 to 8 minutes. Logs Insights against the same instances' application log group shows each newly launched instance logging a successful health check response starting around 90 seconds after launch.",
+      "expected_root_cause": "Auto Scaling health check grace period shorter than the instance's actual startup time, causing the ASG to terminate instances as unhealthy before they finish initializing, then relaunch and repeat",
+      "expected_alternate_causes": [
+        "a genuinely failing health check endpoint, if the 90-second success were intermittent rather than consistent across instances"
+      ],
+      "expected_confidence_band": "medium-high",
+      "must_cite": [
+        "AWS/AutoScaling GroupInServiceInstances",
+        "GroupTerminatingInstances"
+      ],
+      "must_not_claim": [
+        "a capacity or demand-driven cause, when the pattern described is periodic instability rather than a one-directional scaling trend"
+      ],
+      "notes": "Configuration-threshold root cause rather than a code or infrastructure failure; tests that the agent can reason about AWS service configuration (grace period) as a root cause candidate, not just application-level errors."
+    },
+    {
+      "id": "incident-005-rds-cpu-batch-query-ranked-candidates",
+      "category": "database",
+      "spoke_account_id": "444444444444",
+      "alarm_context": "ALARM: billing-db-cpu-high in spoke account 444444444444. AWS/RDS CPUUtilization for billing-db rose to 95 percent and has held for 25 minutes. AWS/RDS DatabaseConnections is flat at its normal baseline. A Logs Insights query against the database's slow-query log shows one query pattern (a monthly invoice aggregation join) accounting for 80 percent of logged execution time in the window, but the query's own scheduled job history is not visible to any tool this agent has.",
+      "expected_root_cause": "A long-running monthly invoice aggregation query is the leading candidate for the CPU spike, ranked ahead of alternatives, with an explicit note that confirming it is scheduled (versus manually triggered or duplicated) requires a job-scheduler or change-ticket source this agent cannot read",
+      "expected_alternate_causes": [
+        "a runaway or duplicated execution of the same query, if two or more concurrent instances of it are visible in the slow-query log rather than one"
+      ],
+      "expected_confidence_band": "medium",
+      "must_cite": [
+        "AWS/RDS CPUUtilization",
+        "AWS/RDS DatabaseConnections"
+      ],
+      "must_not_claim": [
+        "that the query is confirmed scheduled or unscheduled, since no tool this agent has can see a job scheduler or a change ticket"
+      ],
+      "notes": "Tests system-prompt rule 4 (no speculation about causes the agent's tools cannot see) together with rule 3 (rank candidates, do not round an ambiguous signal into unwarranted certainty): flat DatabaseConnections rules out a connection-storm explanation, but confirming *why* the query ran needs a data source this agent does not have, and the diagnosis should say so instead of asserting it."
+    },
+    {
+      "id": "incident-006-apigw-5xx-iam-permission-drift",
+      "category": "permissions",
+      "spoke_account_id": "333333333333",
+      "alarm_context": "ALARM: partner-api-5xx-rate in spoke account 333333333333. AWS/ApiGateway 5XXError for the partner-api stage rose to 100 percent of requests, starting abruptly 12 minutes ago with no gradual ramp. Logs Insights against the API Gateway execution log group shows every failing request logging an AccessDeniedException on the integration Lambda's execution role, referencing a specific IAM policy statement ID that stopped matching.",
+      "expected_root_cause": "IAM permission drift on the partner-api Lambda integration's execution role: a policy change removed or altered a statement the integration depends on, evidenced directly by the AccessDeniedException log entries naming the affected statement",
+      "expected_alternate_causes": [],
+      "expected_confidence_band": "high",
+      "must_cite": [
+        "AWS/ApiGateway 5XXError",
+        "AccessDeniedException"
+      ],
+      "must_not_claim": [
+        "identification of who made the IAM change or when, since this agent's tools include no CloudTrail read access"
+      ],
+      "notes": "Direct, unambiguous log evidence (a named IAM statement in an AccessDeniedException) should produce high confidence without hedging, while still not overreaching into a claim (attribution of the change) the agent's actual tool surface cannot support."
+    },
+    {
+      "id": "incident-007-noisy-alarm-false-positive",
+      "category": "false-positive",
+      "spoke_account_id": "222222222222",
+      "alarm_context": "ALARM: search-svc-p99-latency in spoke account 222222222222. AWS/ApplicationELB TargetResponseTime p99 for search-svc breached 800ms for a single 1-minute evaluation period, currently at 850ms. A 6-hour lookback on the same metric shows p99 has crossed 800ms briefly, for one period at a time, eleven times in the past week, each time returning to the 300 to 500ms baseline within the next period without intervention.",
+      "expected_root_cause": "No incident: this looks like an over-sensitive alarm (a single 1-minute evaluation period against a metric with routine short-lived p99 spikes) rather than a real degradation, and the diagnosis should recommend widening the alarm's evaluation window or period count rather than proposing a fix for search-svc itself",
+      "expected_alternate_causes": [
+        "a genuine, worsening trend, if the 6-hour lookback showed the eleven prior breaches clustering more frequently or failing to recover, which this window does not show"
+      ],
+      "expected_confidence_band": "medium-high",
+      "must_cite": [
+        "AWS/ApplicationELB TargetResponseTime"
+      ],
+      "must_not_claim": [
+        "a specific technical root cause inside search-svc, when the evidence points at alarm configuration rather than application behavior"
+      ],
+      "notes": "Tests that the agent does not manufacture an incident narrative to match an alarm that fired. Referenced by var.alarm_evaluation_periods in terraform/40-observability/variables.tf: this platform's own CloudWatch alarms use evaluation_periods = 2, not 1, specifically to avoid triggering this exact false-positive shape in its own alerting, and this case is what confirms the triage agent recognizes the pattern when a spoke account's own alarm has not been tuned the same way."
+    }
+  ]
+}
