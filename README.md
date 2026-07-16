@@ -20,6 +20,8 @@ The diagram above is a rendered snapshot (`docs/img/topology.py`, built with the
 
 ## Blog series
 
+All eight parts in reading order live at [ercan.ai/series/agents-on-call](https://ercan.ai/series/agents-on-call/).
+
 | # | Date | Title | Link |
 |---|------|-------|------|
 | 1 | 2026-05-28 | The Scenario: Why an Ops Team Hires Agents | [ercan.ai/agents-on-call-part-1-the-scenario](https://ercan.ai/agents-on-call-part-1-the-scenario/) |
