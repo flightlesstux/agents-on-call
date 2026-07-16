@@ -129,7 +129,9 @@ triage agent alone (2,626,000 input, 143,000 output).
 ## The rest of the platform
 
 The same round-based math extends to the other three agents, with different static prefixes
-and round counts:
+and round counts. The runbook and cost-sweep per-run figures round the raw formula result
+(7,150 and 12,550) up to the nearest 50 and 500 respectively as estimation headroom; every
+aggregate below uses the rounded figures, so the totals stay reproducible from this table:
 
 | Agent | Runs/week | Rounds/run | Static prefix | Tokens/run | Tokens/week |
 |---|---|---|---|---|---|

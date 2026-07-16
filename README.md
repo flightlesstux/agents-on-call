@@ -36,7 +36,7 @@ The diagram above is a rendered snapshot (`docs/img/topology.py`, built with the
 ```
 terraform/
   00-foundation/       org accounts, spoke IAM roles, model access        -> Part 2
-  10-agent-runtime/    AgentCore Runtime, supervisor + triage agents      -> Part 3
+  10-agent-runtime/    AgentCore Runtime, all four agents + cost schedule -> Part 3, Part 5
   20-gateway-tools/    AgentCore Gateway, the four tool Lambdas           -> Part 4
   30-guardrails/       Bedrock Guardrails, denied topics, PII masking     -> Part 6
   40-observability/    OTEL, CloudWatch dashboards, Budgets, DLQs         -> Part 8
